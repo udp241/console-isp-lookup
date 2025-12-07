@@ -119,14 +119,14 @@ void perform_isp_lookup(const char* ip_address) {
     }
 
     char url[128];
-    // FORCING HTTP to avoid SSL errors
+
     snprintf(url, sizeof(url), "http://ipapi.co/%s/json/", ip_address);
     printf("[DEBUG] URL set to: %s\n", url);
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "isp/1.0");
 
-    // Disable SSL verification since we are using HTTP (and avoid SSL checks)
+
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
 
