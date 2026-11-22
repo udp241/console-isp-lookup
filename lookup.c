@@ -1,14 +1,3 @@
-/*
- * isp - IP / ISP lookup for the Windows console
- * https://github.com/udp241/console-isp-lookup
- *
- * Copyright (c) 2026 wljt
- *
- * Looks an address up on ip-api.com and falls back to ipapi.co and
- * ipinfo.io if that fails. Uses WinHTTP and Winsock only, so there's
- * nothing extra to install or link against.
- */
-
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
@@ -124,7 +113,6 @@ static size_t put_utf8(char *out, size_t o, size_t n, unsigned cp)
     return o;
 }
 
-
 static const char *json_str(const char *p, char *out, size_t n)
 {
     size_t o = 0;
@@ -182,7 +170,6 @@ static const char *json_str(const char *p, char *out, size_t n)
     return p + 1;
 }
 
-
 static const char *json_skip(const char *p)
 {
     p = skip_ws(p);
@@ -214,7 +201,6 @@ static const char *json_skip(const char *p)
         p++;
     return p;
 }
-
 
 static int json_get(const char *json, const char *key, char *out, size_t n)
 {
@@ -274,7 +260,6 @@ static int json_get(const char *json, const char *key, char *out, size_t n)
     }
 }
 
-
 static void clean_target(const char *in, char *out, size_t n)
 {
     const char *p = in;
@@ -315,7 +300,6 @@ static void clean_target(const char *in, char *out, size_t n)
         out[len - 1] = '\0';
 }
 
-
 static void split_as(const char *s, char *asn, size_t an, char *rest, size_t rn)
 {
     const char *sp;
@@ -335,7 +319,6 @@ static void split_as(const char *s, char *asn, size_t an, char *rest, size_t rn)
     if (sp)
         snprintf(rest, rn, "%s", sp + 1);
 }
-
 
 static int is_private(const char *ip)
 {
@@ -474,7 +457,6 @@ static int connect_timeout(SOCKET s, const struct sockaddr *sa, int len, int ms)
     return err == 0;
 }
 
-
 static int http_get_ip(const char *ip, const char *host, const char *path,
                        Buf *out, int *status)
 {
@@ -546,7 +528,6 @@ static int sinkholed(const char *ip)
 {
     return strncmp(ip, "0.", 2) == 0 || strncmp(ip, "127.", 4) == 0;
 }
-
 
 static int doh_resolve(const char *host, char *ip, size_t n)
 {
@@ -661,7 +642,6 @@ typedef struct {
     int  proxy, hosting, mobile;
     const char *source;
 } Info;
-
 
 typedef int (*provider_fn)(const char *q, Info *info, char *why, size_t wn);
 
@@ -1037,7 +1017,6 @@ static void console_init(void)
         !SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
         g_color = 0;
 }
-
 
 static int standalone(void)
 {
