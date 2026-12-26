@@ -1,13 +1,36 @@
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 #include <conio.h>
+#else
+#include <unistd.h>
+#include <strings.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+typedef unsigned long DWORD;
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+#define SOCKET_ERROR (-1)
+#define closesocket close
+#define _stricmp strcasecmp
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -290,7 +313,7 @@ static void clean_target(const char *in, char *out, size_t n)
         return;
     }
 
-
+    /* one colon means host:port, more than one is a bare IPv6 address */
     colon = strchr(out, ':');
     if (colon && !strchr(colon + 1, ':'))
         *colon = '\0';
@@ -358,6 +381,7 @@ static int is_ip_literal(const char *s)
 }
 
 
+#ifdef _WIN32
 static int https_get(const char *host, const char *path, const char *header,
                      Buf *out, DWORD *status)
 {
@@ -379,7 +403,7 @@ static int https_get(const char *host, const char *path, const char *header,
     if (!ses)
         goto done;
 
-
+    /* older builds reject the TLS 1.3 flag, so retry with 1.2 alone */
     if (!WinHttpSetOption(ses, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof protos)) {
         protos = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
         WinHttpSetOption(ses, WINHTTP_OPTION_SECURE_PROTOCOLS, &protos, sizeof protos);
@@ -431,16 +455,158 @@ done:
     return ok;
 }
 
+#endif
+
+#ifndef _WIN32
+static int connect_timeout(SOCKET s, const struct sockaddr *sa, int len, int ms);
+#endif
+#ifndef _WIN32
+static int https_get(const char *host, const char *path, const char *header,
+                     Buf *out, DWORD *status)
+{
+    struct addrinfo hints, *res = NULL, *p;
+    struct timeval tv = { NET_TIMEOUT / 1000, (NET_TIMEOUT % 1000) * 1000 };
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    int s = -1, ok = 0, n;
+    char req[2048];
+    Buf raw = {0};
+    struct in_addr a4;
+    struct in6_addr a6;
+
+    *status = 0;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "443", &hints, &res) != 0 || !res)
+        return 0;
+
+    for (p = res; p; p = p->ai_next) {
+        s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s < 0)
+            continue;
+        if (connect_timeout(s, p->ai_addr, (int)p->ai_addrlen, NET_TIMEOUT))
+            break;
+        close(s);
+        s = -1;
+    }
+    freeaddrinfo(res);
+    if (s < 0)
+        return 0;
+
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+
+    ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx)
+        goto done;
+    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    ssl = SSL_new(ctx);
+    if (!ssl)
+        goto done;
+    SSL_set_fd(ssl, s);
+    if (inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1)
+        X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+    else {
+        SSL_set_tlsext_host_name(ssl, host);
+        SSL_set1_host(ssl, host);
+    }
+    if (SSL_connect(ssl) != 1)
+        goto done;
+
+    n = snprintf(req, sizeof req,
+                 "GET %s HTTP/1.0\r\n"
+                 "Host: %s\r\n"
+                 "User-Agent: " USER_AGENT "\r\n"
+                 "%s%s"
+                 "Connection: close\r\n\r\n",
+                 path, host, header ? header : "", header && header[0] ? "\r\n" : "");
+    if (n <= 0 || n >= (int)sizeof req)
+        goto done;
+    for (int sent = 0; sent < n; ) {
+        int k = SSL_write(ssl, req + sent, n - sent);
+        if (k <= 0)
+            goto done;
+        sent += k;
+    }
+
+    for (;;) {
+        char tmp[4096];
+        int k = SSL_read(ssl, tmp, sizeof tmp);
+        if (k <= 0)
+            break;
+        if (!buf_add(&raw, tmp, (size_t)k) || raw.len > MAX_BODY)
+            goto done;
+    }
+    if (!raw.data)
+        goto done;
+
+    {
+        int code = 0;
+        char *body = strstr(raw.data, "\r\n\r\n");
+        if (sscanf(raw.data, "HTTP/%*d.%*d %d", &code) != 1 || !body)
+            goto done;
+        *status = (DWORD)code;
+        body += 4;
+        if (strcasestr(raw.data, "\r\nTransfer-Encoding: chunked") &&
+            strcasestr(raw.data, "\r\nTransfer-Encoding: chunked") < body) {
+            char *c = body;
+            for (;;) {
+                long sz = strtol(c, NULL, 16);
+                char *nl = strstr(c, "\r\n");
+                if (!nl || sz <= 0)
+                    break;
+                c = nl + 2;
+                if (c + sz > raw.data + raw.len)
+                    sz = (long)(raw.data + raw.len - c);
+                if (!buf_add(out, c, (size_t)sz))
+                    goto done;
+                c += sz + 2;
+            }
+            if (!out->data && !buf_add(out, "", 0))
+                goto done;
+        } else {
+            if (!buf_add(out, body, raw.len - (size_t)(body - raw.data)))
+                goto done;
+        }
+    }
+    ok = 1;
+
+done:
+    buf_free(&raw);
+    if (ssl) {
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    if (ctx)
+        SSL_CTX_free(ctx);
+    close(s);
+    return ok;
+}
+#endif
+
 static int connect_timeout(SOCKET s, const struct sockaddr *sa, int len, int ms)
 {
+#ifdef _WIN32
     u_long nb = 1;
+#else
+    int nb = 1;
+    int flags = fcntl(s, F_GETFL, 0);
+#endif
     fd_set wr, ex;
     struct timeval tv;
     int err = 0, elen = sizeof err;
 
+#ifdef _WIN32
     ioctlsocket(s, FIONBIO, &nb);
     if (connect(s, sa, len) == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)
         return 0;
+#else
+    fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    if (connect(s, sa, len) < 0 && errno != EINPROGRESS)
+        return 0;
+#endif
 
     FD_ZERO(&wr);
     FD_SET(s, &wr);
@@ -448,12 +614,21 @@ static int connect_timeout(SOCKET s, const struct sockaddr *sa, int len, int ms)
     FD_SET(s, &ex);
     tv.tv_sec = ms / 1000;
     tv.tv_usec = (ms % 1000) * 1000;
+#ifdef _WIN32
     if (select(0, NULL, &wr, &ex, &tv) <= 0 || FD_ISSET(s, &ex))
+#else
+    if (select(s + 1, NULL, &wr, &ex, &tv) <= 0 || FD_ISSET(s, &ex))
+#endif
         return 0;
 
-    getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &elen);
+    getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, (socklen_t *)&elen);
+#ifdef _WIN32
     nb = 0;
     ioctlsocket(s, FIONBIO, &nb);
+#else
+    fcntl(s, F_SETFL, flags);
+#endif
+    (void)nb;
     return err == 0;
 }
 
@@ -463,7 +638,11 @@ static int http_get_ip(const char *ip, const char *host, const char *path,
     struct sockaddr_in sa;
     SOCKET s;
     char req[1024], *body;
+    #ifdef _WIN32
     DWORD to = NET_TIMEOUT;
+#else
+    struct timeval to = { NET_TIMEOUT / 1000, (NET_TIMEOUT % 1000) * 1000 };
+#endif
     int n, sent, ok = 0;
 
     *status = 0;
@@ -565,7 +744,7 @@ done:
     return ok;
 }
 
-
+/* fall back to DoH if DNS fails or returns a sinkhole address */
 static int resolve_api_host(const char *host, char *ip, size_t n, int *via_doh)
 {
     struct addrinfo hints, *res = NULL;
@@ -1011,6 +1190,7 @@ static int lookup(const char *raw)
 
 static void console_init(void)
 {
+#ifdef _WIN32
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     DWORD mode = 0;
 
@@ -1022,12 +1202,21 @@ static void console_init(void)
         !GetConsoleMode(out, &mode) ||
         !SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
         g_color = 0;
+#else
+    setvbuf(stdout, NULL, _IOFBF, 1 << 14);
+    if (getenv("NO_COLOR") || !isatty(STDOUT_FILENO))
+        g_color = 0;
+#endif
 }
 
 static int standalone(void)
 {
+#ifdef _WIN32
     DWORD procs[2];
     return GetConsoleProcessList(procs, 2) <= 1;
+#else
+    return 0;
+#endif
 }
 
 static void interactive(void)
@@ -1054,7 +1243,9 @@ static void interactive(void)
 
 int main(int argc, char **argv)
 {
+#ifdef _WIN32
     WSADATA wsa;
+#endif
     int i, targets = 0, failed = 0;
 
     console_init();
@@ -1071,10 +1262,12 @@ int main(int argc, char **argv)
         }
     }
 
+#ifdef _WIN32
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         fprintf(stderr, "WSAStartup failed\n");
         return 1;
     }
+#endif
 
     banner();
 
@@ -1085,7 +1278,9 @@ int main(int argc, char **argv)
             if (strcmp(t, "--no-color") != 0) {
                 printf("  %s[!] unknown option %s (try -h)%s\n\n", RED, t, RESET);
                 fflush(stdout);
+                #ifdef _WIN32
                 WSACleanup();
+#endif
                 return 1;
             }
             continue;
@@ -1101,13 +1296,17 @@ int main(int argc, char **argv)
         if (standalone()) {
             printf("  %sPress any key to exit...%s", GRAY, RESET);
             fflush(stdout);
+#ifdef _WIN32
             _getch();
+#endif
         }
     } else {
         interactive();
     }
 
     fflush(stdout);
-    WSACleanup();
+    #ifdef _WIN32
+                WSACleanup();
+#endif
     return failed ? 1 : 0;
 }

@@ -1,11 +1,6 @@
-<img src="res/isp-256.png" width="116" alt="isp" />
-
 # isp
 
-**IP / ISP lookup for the Windows console.**
-One small exe, no libcurl, no runtime, nothing to install.
-
-[**Download**](https://github.com/udp241/console-isp-lookup/releases/latest) · [Discord](https://discord.gg/icmp) · [Telegram](https://t.me/ncahq)
+IP and ISP lookup tool for the Windows and Linux console. Single binary, no libcurl or external runtime. Linux builds use OpenSSL for HTTPS.
 
 ## Usage
 
@@ -13,9 +8,9 @@ One small exe, no libcurl, no runtime, nothing to install.
 isp [--no-color] [target ...]
 ```
 
-`target` can be an IP (v4 or v6), a hostname, or a pasted URL. Ports, paths and `user@` bits get stripped, so `https://example.com:8443/login` works as-is. Use `me` for your own public IP.
+`target` can be an IPv4/IPv6 address, a hostname, or a pasted URL. Ports, paths, and `user@` prefixes are stripped automatically, so `https://example.com:8443/login` works as-is. Use `me` for your own public IP.
 
-Run it with no target for an interactive prompt. Leave the prompt blank to look up your own IP, type `exit` to quit.
+Run it with no target for an interactive prompt. Leave it blank to look up your own IP, or type `exit` to quit.
 
 ```
 isp 8.8.8.8
@@ -54,37 +49,45 @@ isp
 
 ## How it works
 
-- Looks the address up on **ip-api.com** first. If that's down or rate limited it falls back to **ipapi.co**, then **ipinfo.io**. No API keys needed for any of them.
-- Hostnames are resolved locally first. Private, loopback and reserved addresses are caught before anything is sent.
-- If your DNS blocks the lookup API (Pi-hole, an adblock hosts file), it resolves `ip-api.com` over DNS-over-HTTPS through `1.1.1.1` instead. Only that one hostname is affected. The rest of your system keeps its normal DNS.
-- The proxy, hosting and mobile flags only come from ip-api.com, so they're left out when a fallback answered.
-- Run from Win+R with a target (`isp 8.8.8.8`), it waits for a key before closing so you can read the result.
-- Set `NO_COLOR` or pass `--no-color` for plain output. Colours also switch off when output is redirected to a file.
+Queries ip-api.com first, then falls back to ipapi.co and ipinfo.io if it's down or rate limited. No API keys needed.
 
-The free ip-api.com tier allows 45 requests a minute. Past that you'll see it fall through to the next provider.
+Hostnames resolve locally first, and private/loopback/reserved IPs are caught before sending a request. If your DNS blocks `ip-api.com` (Pi-hole or hosts file), it resolves that hostname over DoH through `1.1.1.1` instead.
+
+Proxy, hosting, and mobile flags only come from ip-api.com, so they are omitted when a fallback answers. When launched from Win+R with a target (`isp 8.8.8.8`), it waits for a keypress before closing. Set `NO_COLOR` or pass `--no-color` for plain output.
+
+The free ip-api.com tier allows 45 requests per minute before falling back.
 
 ## Build
 
-**MinGW:**
+MinGW:
 ```
 windres isp.rc -O coff -o isp.res
 gcc lookup.c isp.res -o isp.exe -O2 -s -static -lwinhttp -lws2_32
 ```
 
-**Visual Studio** (from the *x64 Native Tools Command Prompt*):
+Visual Studio (x64 Native Tools Command Prompt):
 ```
 rc isp.rc
 cl /O2 lookup.c isp.res /Fe:isp.exe
 ```
 
-**CMake:**
+CMake:
 ```
 cmake -B build
 cmake --build build --config Release
 ```
 
-Drop `isp.exe` somewhere on your `PATH` and it's available from Win+R and any terminal.
+Linux (needs OpenSSL dev headers):
+```
+make
+```
 
-Part of the **Rhino** tool family
+or:
+```
+gcc lookup.c -o isp -O2 -s -lssl -lcrypto
+```
 
-[discord.gg/icmp](https://discord.gg/icmp) · [t.me/ncahq](https://t.me/ncahq) · Discord: **@wljt**
+Drop `isp.exe` somewhere on your `PATH` to run it from Win+R or any terminal.
+
+Discord: https://discord.gg/icmp
+Telegram: https://t.me/ncahq
