@@ -956,6 +956,12 @@ static int lookup(const char *raw)
 
     clean_target(raw, target, sizeof target);
 
+    if (!target[0] && raw[strspn(raw, " \t\r\n")]) {
+        printf("  %s[!] No host found in %s%s\n\n", RED, raw, RESET);
+        fflush(stdout);
+        return 0;
+    }
+
     if (target[0]) {
         if (is_ip_literal(target)) {
             snprintf(ip, sizeof ip, "%s", target);
@@ -1075,9 +1081,13 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         const char *t = argv[i];
 
-        if (t[0] == '-') {
-            if (strcmp(t, "--no-color") != 0)
+        if (t[0] == '-' && t[1]) {
+            if (strcmp(t, "--no-color") != 0) {
                 printf("  %s[!] unknown option %s (try -h)%s\n\n", RED, t, RESET);
+                fflush(stdout);
+                WSACleanup();
+                return 1;
+            }
             continue;
         }
         if (_stricmp(t, "me") == 0 || _stricmp(t, "self") == 0)
